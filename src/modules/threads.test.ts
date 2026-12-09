@@ -57,16 +57,45 @@ test("lists unsettled threads that wait on me, most urgent first", () => {
           title: "subagent",
           lineage: { relationshipToParent: "subagent" },
         }),
+        thread({
+          title: "side chat",
+          lineage: { relationshipToParent: "fork", sideChat: true },
+        }),
+        thread({
+          title: "workflow step",
+          lineage: { relationshipToParent: null, workflowStep: true },
+        }),
         thread({ title: "failed", status: "failed" }),
+        thread({
+          title: "sign-in",
+          pendingBackgroundTasks: [{ kind: "command", needsUserAction: true }],
+        }),
+        thread({
+          title: "awaited command",
+          pendingBackgroundTasks: [{ kind: "command", awaited: true }],
+        }),
+        thread({
+          title: "dev server and monitor",
+          pendingBackgroundTasks: [{ kind: "command" }, { kind: "monitor" }],
+        }),
+        thread({
+          title: "woken by monitor",
+          latestRunBackgroundWake: true,
+          pendingBackgroundTasks: [{ kind: "monitor", taskId: "m" }],
+        }),
+        thread({ title: "stopped", latestRunStopRequested: true }),
+        thread({ title: "delegate", delegatedFrom: { threadId: "p" } }),
       ],
       now,
     ),
   ).toEqual([
     { title: "approval", reason: "approval" },
     { title: "pinned question", reason: "question" },
+    { title: "sign-in", reason: "question" },
     { title: "plan", reason: "plan" },
     { title: "failed", reason: "error" },
     { title: "done", reason: "done" },
+    { title: "dev server and monitor", reason: "done" },
   ])
 })
 
