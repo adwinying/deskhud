@@ -12,11 +12,27 @@ const Thread = z.object({
   snoozedUntil: z.string().nullish(),
   pinnedAt: z.string().nullish(),
   deletedAt: z.string().nullable(),
-  lineage: z.object({ relationshipToParent: z.string().nullable() }),
+  lineage: z.object({
+    relationshipToParent: z.string().nullable(),
+    sideChat: z.boolean().optional(),
+    workflowStep: z.boolean().optional(),
+  }),
+  delegatedFrom: z.unknown().optional(),
   status: z.string(),
   activityRunStatus: z.string().nullish(),
+  latestRunStopRequested: z.boolean().nullish(),
+  latestRunBackgroundWake: z.boolean().nullish(),
   pendingRuntimeRequest: z.object({ kind: z.string() }).nullable(),
-  pendingBackgroundTasks: z.array(z.object({ kind: z.string() })).default([]),
+  pendingBackgroundTasks: z
+    .array(
+      z.object({
+        kind: z.string(),
+        taskId: z.string().optional(),
+        awaited: z.boolean().optional(),
+        needsUserAction: z.boolean().optional(),
+      }),
+    )
+    .default([]),
   hasActionableProposedPlan: z.boolean(),
 })
 type Thread = z.infer<typeof Thread>
@@ -55,23 +71,43 @@ export type Attention = { title: string; reason: Reason }
 const byUrgency = (a: Attention, b: Attention) =>
   urgency.indexOf(a.reason) - urgency.indexOf(b.reason)
 
-// Background work other than shell commands keeps the agent busy past its run.
-const holdsCompletion = ({ kind }: { kind: string }) => kind !== "command"
+// Subagents, background tasks, and anything the agent awaits keep it busy past its run.
+const holdsCompletion = ({
+  kind,
+  awaited,
+}: Thread["pendingBackgroundTasks"][number]) =>
+  awaited || kind === "subagent" || kind === "background_task"
 
-// Mirrors T3 Code's resolveThreadAwarenessPhaseV2, limited to threads still in the sidebar's active list.
+// A run woken by a monitor keeps working while that monitor lives; PR watches don't count.
+const monitorHoldsWake = (thread: Thread) =>
+  thread.latestRunBackgroundWake &&
+  thread.pendingBackgroundTasks.some(
+    ({ kind, taskId }) =>
+      kind === "monitor" && !taskId?.startsWith("pull-request-watch:"),
+  )
+
+// Mirrors T3 Code's projectThreadAwarenessV2, limited to threads still in the sidebar's active list.
 const reasonOf = (thread: Thread, now: number): Reason | undefined => {
   if (thread.archivedAt || thread.settledAt || thread.deletedAt) return
-  if (thread.lineage.relationshipToParent === "subagent") return
+  // Only top-level threads; subagents, side chats and workflow steps belong to their parent.
+  const { relationshipToParent, sideChat, workflowStep } = thread.lineage
+  if (relationshipToParent === "subagent" || sideChat || workflowStep) return
   if (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > now) return
   const request = thread.pendingRuntimeRequest?.kind
   if (request === "user_input") return "question"
   if (request && request !== "auth_refresh") return "approval"
+  if (thread.pendingBackgroundTasks.some((task) => task.needsUserAction))
+    return "question"
   if (thread.hasActionableProposedPlan) return "plan"
+  // A delegate's outcome is for the thread that delegated it.
+  if (thread.delegatedFrom != null) return
   switch (thread.activityRunStatus ?? thread.status) {
     case "failed":
       return "error"
     case "completed":
+      if (thread.latestRunStopRequested) return
       if (thread.pendingBackgroundTasks.some(holdsCompletion)) return
+      if (monitorHoldsWake(thread)) return
       // Pinned threads are long-lived; finishing a run there isn't a call to act.
       return thread.pinnedAt ? undefined : "done"
   }
